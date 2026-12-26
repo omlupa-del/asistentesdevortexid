@@ -1,0 +1,940 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  Mic,
+  MicOff,
+  Send,
+  Volume2,
+  VolumeX,
+  Play,
+  Square,
+  RotateCcw,
+  Loader2,
+  AlertCircle,
+  ExternalLink,
+  Share2,
+  Check,
+} from "lucide-react";
+import {
+  ASSETS,
+  PRESENTERS,
+  QUICK_PROMPTS,
+  VORTEX_APP_URL,
+  type PersonaId,
+  type ChatMessage,
+  type VoiceState,
+} from "../types/presenter";
+import type { VoiceAudioEngine } from "../lib/audioEngine";
+import { buildContextualGreeting } from "../lib/contextualGreeting";
+import { AnimatedPresenter } from "./AnimatedPresenter";
+import { PWAInstallButton } from "./PWAInstallButton";
+
+interface PresenterStageProps {
+  persona: PersonaId;
+  onSelectPersona: (id: PersonaId) => void;
+  voiceState: VoiceState;
+  liveActive: boolean;
+  muted: boolean;
+  onToggleMute: () => void;
+  onToggleLive: () => void;
+  onPlayWelcome: () => void;
+  onStopSpeech: () => void;
+  onAskQuestion: (text: string, via: "voice" | "text" | "topic") => void;
+  onRecordPushToTalk: () => void;
+  onClearHistory: () => void;
+  messages: ChatMessage[];
+  liveInputDraft: string;
+  liveOutputDraft: string;
+  errorMsg: string | null;
+  onDismissError: () => void;
+  audioEngineRef: React.RefObject<VoiceAudioEngine | null>;
+  mobileOnly?: boolean;
+  embedMode?: boolean;
+}
+
+const STATE_LABELS: Record<VoiceState, string> = {
+  idle: "Listo para conversar",
+  connecting: "Conectando voz en vivo...",
+  listening: "Escuchando tu pregunta...",
+  recording: "Grabando pregunta...",
+  thinking: "Preparando respuesta...",
+  speaking: "Respondiendo por voz",
+};
+
+const IDLE_BARS: number[] = Array(12).fill(0.08);
+
+interface DualPresenterStageProps {
+  persona: PersonaId;
+  onSelectPersona: (id: PersonaId) => void;
+  voiceState: VoiceState;
+  ampLevel: number;
+  mouthOpen: number;
+  bars: number[];
+  compact?: boolean;
+}
+
+function DualPresenterStage({
+  persona,
+  onSelectPersona,
+  voiceState,
+  ampLevel,
+  mouthOpen,
+  bars,
+  compact = false,
+}: DualPresenterStageProps) {
+  const isSpeaking = voiceState === "speaking";
+  const isListening = voiceState === "listening" || voiceState === "recording";
+
+  return (
+    <div className="relative flex h-full w-full flex-col bg-[#070D19]">
+      {/* Shared Vortex ID Logo Badge (top-center, never covers either face) */}
+      <div className="pointer-events-none absolute top-2.5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-[#1E3A5F]/90 bg-[#060B14]/90 px-2.5 py-1 shadow-md backdrop-blur-sm">
+        <img
+          src={ASSETS.vortexLogo}
+          alt="Logo oficial Vortex ID"
+          referrerPolicy="no-referrer"
+          className="h-5 w-5 rounded object-cover"
+        />
+        <span className="font-display text-[11px] font-semibold tracking-wide whitespace-nowrap text-white">
+          VORTEX <span className="text-[#38BDF8]">ID</span>
+        </span>
+      </div>
+
+      {/* Dual Side-by-Side Animated Characters */}
+      <div
+        className={`grid flex-1 grid-cols-2 gap-2 px-2 pb-2 ${compact ? "pt-11" : "pt-12"}`}
+      >
+        {(["vega", "atlas"] as PersonaId[]).map((id) => {
+          const item = PRESENTERS[id];
+          const active = persona === id;
+          const activeGlow =
+            active && isSpeaking
+              ? 0.35 + ampLevel * 0.55
+              : active && isListening
+                ? 0.45
+                : active
+                  ? 0.25
+                  : 0;
+
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => onSelectPersona(id)}
+              aria-pressed={active}
+              aria-label={`Elegir a ${item.name}, ${item.roleLabel}`}
+              className={`group relative flex h-full w-full cursor-pointer flex-col overflow-hidden rounded-xl border text-left transition-all duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#06B6D4] ${
+                compact ? "min-h-[215px]" : "min-h-[300px] lg:min-h-[360px]"
+              } ${
+                active
+                  ? "border-[#06B6D4] bg-[#0B172A] shadow-[0_0_22px_rgba(6,182,212,0.22)]"
+                  : "border-[#1E2E47] bg-[#08101E] opacity-75 hover:border-[#38BDF8]/65 hover:opacity-100"
+              }`}
+            >
+              <div className="relative flex-1 w-full overflow-hidden">
+                <AnimatedPresenter
+                  persona={id}
+                  showChrome={false}
+                  voiceState={active ? voiceState : "idle"}
+                  ampLevel={active ? ampLevel : 0}
+                  mouthOpen={active ? mouthOpen : 0}
+                  bars={active ? bars : IDLE_BARS}
+                />
+
+                {/* Audio-reactive highlight border on active presenter */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 rounded-t-xl border-2 border-[#38BDF8] transition-opacity duration-150"
+                  style={{ opacity: activeGlow }}
+                />
+
+                {/* Subtle bottom gradient so edge blends smoothly without dimming chest logos */}
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-[#060B14]/75 to-transparent" />
+              </div>
+
+              <div
+                className={`flex items-center justify-between gap-1.5 border-t px-2.5 py-2 ${
+                  active
+                    ? "border-[#06B6D4]/45 bg-[#0C1D33]"
+                    : "border-[#1A2940] bg-[#081120]"
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        active ? "bg-[#38BDF8]" : "bg-[#475569]"
+                      }`}
+                    />
+                    <span className="truncate font-display text-sm font-semibold text-white">
+                      {item.name}
+                    </span>
+                  </div>
+                  <p className="truncate pl-3.5 text-[10px] text-[#94A3B8]">
+                    {item.roleLabel}
+                  </p>
+                </div>
+                <span
+                  className={`shrink-0 rounded-md px-1.5 py-0.5 text-[9px] font-semibold tracking-wide ${
+                    active
+                      ? "bg-[#0891B2]/30 text-[#7DD3FC]"
+                      : "bg-[#132036] text-[#94A3B8] group-hover:text-white"
+                  }`}
+                >
+                  {active ? (isSpeaking ? "Habla" : "Activo") : "Elegir"}
+                </span>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Shared QR Keychain Emblem tucked neatly at lower seam between both presenters */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute bottom-[52px] left-1/2 z-20 w-[44px] -translate-x-1/2 overflow-hidden rounded-lg border border-[#38BDF8]/50 bg-[#060B14]/92 p-0.5 shadow-[0_6px_18px_rgba(6,182,212,0.28)] sm:w-[48px]"
+      >
+        <div className="aspect-[3/4.2] w-full overflow-hidden rounded-md bg-[#050A12]">
+          <img
+            src={ASSETS.vortexKeychain}
+            alt="Llavero QR Vortex ID"
+            referrerPolicy="no-referrer"
+            className="h-full w-full object-cover object-left"
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function PresenterStage({
+  persona,
+  onSelectPersona,
+  voiceState,
+  liveActive,
+  muted,
+  onToggleMute,
+  onToggleLive,
+  onPlayWelcome,
+  onStopSpeech,
+  onAskQuestion,
+  onRecordPushToTalk,
+  onClearHistory,
+  messages,
+  liveInputDraft,
+  liveOutputDraft,
+  errorMsg,
+  onDismissError,
+  audioEngineRef,
+  mobileOnly = false,
+  embedMode = false,
+}: PresenterStageProps) {
+  const [inputValue, setInputValue] = useState("");
+  const [shareCopied, setShareCopied] = useState(false);
+  const [ampLevel, setAmpLevel] = useState(0);
+  const [mouthOpen, setMouthOpen] = useState(0);
+  const [bars, setBars] = useState<number[]>(() => Array(12).fill(0.08));
+  const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+  const mouthSmoothRef = useRef(0);
+
+  const currentPresenter = PRESENTERS[persona];
+  const contextualGreeting = buildContextualGreeting(persona);
+
+  const handleShareApp = async () => {
+    const shareUrl = `${window.location.origin}${window.location.pathname}`;
+    const shareData = {
+      title: "Vortex ID — Sistema de Asistencia Médica",
+      text: "Conversá en vivo con Vega y Atlas para conocer Vortex ID: auxilio urgente gratuito, ficha médica verificada con PIN y llavero QR.",
+      url: shareUrl,
+    };
+
+    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+      try {
+        await navigator.share(shareData);
+        return;
+      } catch (err) {
+        // User canceled share sheet — stay quiet
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return;
+        }
+      }
+    }
+
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setShareCopied(true);
+      window.setTimeout(() => setShareCopied(false), 2200);
+    } catch {
+      // Clipboard blocked in restricted context
+    }
+  };
+
+  useEffect(() => {
+    if (mobileOnly) return;
+    transcriptEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [messages, liveInputDraft, liveOutputDraft, voiceState, mobileOnly]);
+
+  // Smooth 60fps audio-reactive waveform & mouth lip-sync synced directly to real spoken audio
+  useEffect(() => {
+    let rafId = 0;
+    const tick = () => {
+      const engine = audioEngineRef.current;
+      if (engine && (voiceState === "speaking" || engine.hasActiveAudio())) {
+        const sample = engine.getAmplitude();
+        const t = performance.now();
+        const cadence = sample.mouthOpen > 0.08 ? 0.68 + 0.32 * Math.sin(t * 0.022) : 0;
+        const target = Math.min(1, sample.mouthOpen * cadence * 1.15);
+        const speed = target > mouthSmoothRef.current ? 0.48 : 0.28;
+        mouthSmoothRef.current += (target - mouthSmoothRef.current) * speed;
+
+        setAmpLevel(sample.level);
+        setMouthOpen(mouthSmoothRef.current);
+        setBars(sample.bars);
+      } else if (voiceState === "listening" || voiceState === "recording") {
+        const t = performance.now() / 220;
+        mouthSmoothRef.current *= 0.72;
+        setAmpLevel(0.18);
+        setMouthOpen(mouthSmoothRef.current);
+        setBars(
+          Array.from({ length: 12 }, (_, idx) => {
+            const centerWeight = 1 - Math.abs(idx - 5.5) / 6;
+            return Math.max(0.08, 0.1 + centerWeight * (0.14 + Math.sin(t + idx * 0.7) * 0.09));
+          })
+        );
+      } else {
+        mouthSmoothRef.current = mouthSmoothRef.current > 0.01 ? mouthSmoothRef.current * 0.7 : 0;
+        setAmpLevel(0);
+        setMouthOpen(mouthSmoothRef.current);
+        setBars((prev) => (prev.some((v) => v > 0.09) ? Array(12).fill(0.08) : prev));
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [voiceState, audioEngineRef]);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = inputValue.trim();
+    if (!cleaned || voiceState === "thinking") return;
+    setInputValue("");
+    onAskQuestion(cleaned, "text");
+  };
+
+  const isBusy = voiceState === "thinking" || voiceState === "connecting";
+  const isSpeaking = voiceState === "speaking";
+
+  if (mobileOnly) {
+    return (
+      <section
+        id="presentador"
+        className="flex min-h-[100dvh] w-full flex-col bg-[#060B14]"
+      >
+        <div className="relative flex flex-1 flex-col overflow-hidden bg-[#0B1424]">
+          <div className="relative flex flex-1 flex-col overflow-hidden bg-[#0A1322]">
+            <div className="flex-1 overflow-hidden">
+              <DualPresenterStage
+                persona={persona}
+                onSelectPersona={onSelectPersona}
+                voiceState={voiceState}
+                ampLevel={ampLevel}
+                mouthOpen={mouthOpen}
+                bars={bars}
+                compact
+              />
+            </div>
+
+            {/* Compact active-speaker status + real-time audio waveform strip */}
+            <div className="flex items-center justify-between gap-3 border-t border-[#1E2E47] bg-[#081222] px-4 py-2 text-white">
+              <p className="truncate text-[11px] text-[#CBD5E1]">
+                <span className="font-semibold text-[#38BDF8]">{currentPresenter.name}</span>
+                <span aria-hidden="true"> · </span>
+                <span>{STATE_LABELS[voiceState]}</span>
+              </p>
+              <div
+                aria-label="Nivel de voz en tiempo real"
+                className="flex h-5 shrink-0 items-center gap-[2.5px]"
+              >
+                {bars.map((val, i) => (
+                  <span
+                    key={i}
+                    className="w-[2.5px] rounded-full bg-[#38BDF8] transition-transform duration-75 will-change-transform"
+                    style={{
+                      height: "18px",
+                      opacity: voiceState === "idle" ? 0.3 : 0.95,
+                      transform: `scaleY(${voiceState === "idle" ? 0.18 : val})`,
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Compact live captions + 1-tap direct button to enter Vortex ID */}
+          <div className="border-t border-[#1E2E47] bg-[#08101E] px-4 py-2.5">
+            {(() => {
+              const lastUser =
+                liveInputDraft ||
+                [...messages].reverse().find((m) => m.role === "user")?.text ||
+                "";
+              const lastReply =
+                liveOutputDraft ||
+                [...messages].reverse().find((m) => m.role === "assistant")?.text ||
+                "";
+
+              return (
+                <div className="max-h-[84px] space-y-1.5 overflow-y-auto text-xs leading-relaxed">
+                  {lastUser && (
+                    <p className="text-[#7DD3FC]">
+                      <span className="font-semibold">Tú:</span> {lastUser}
+                    </p>
+                  )}
+                  {voiceState === "thinking" ? (
+                    <p className="flex items-center gap-1.5 text-[#94A3B8]">
+                      <Loader2 className="h-3 w-3 animate-spin text-[#38BDF8]" />
+                      <span>{currentPresenter.name} está preparando su respuesta...</span>
+                    </p>
+                  ) : lastReply ? (
+                    <p className="text-[#F1F5F9]">
+                      <span className="font-semibold text-[#38BDF8]">
+                        {currentPresenter.name}:
+                      </span>{" "}
+                      {lastReply}
+                    </p>
+                  ) : (
+                    <p className="text-[#CBD5E1]">
+                      <span className="font-semibold text-[#38BDF8]">
+                        {contextualGreeting.openingPhrase}
+                      </span>{" "}
+                      <span className="text-[#94A3B8]">
+                        Tocá «Escuchar» o escribí tu pregunta abajo.
+                      </span>
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
+
+            <div className="mt-2.5 flex flex-wrap items-center gap-2">
+              <a
+                href={VORTEX_APP_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex min-h-[42px] flex-1 items-center justify-center gap-2 rounded-lg border border-[#38BDF8]/55 bg-[#0891B2]/20 px-4 text-xs font-semibold whitespace-nowrap text-[#7DD3FC] transition-colors hover:bg-[#0891B2] hover:text-white"
+              >
+                <span>Entrar a Vortex ID</span>
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+              {!embedMode && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleShareApp}
+                    aria-label="Compartir en redes sociales"
+                    className="flex min-h-[42px] shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[#243652] bg-[#101C30] px-3.5 text-xs font-medium whitespace-nowrap text-[#E2E8F0] transition-colors hover:border-[#38BDF8] hover:text-white"
+                  >
+                    {shareCopied ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-[#38BDF8]" />
+                        <span>Copiado</span>
+                      </>
+                    ) : (
+                      <>
+                        <Share2 className="h-3.5 w-3.5" />
+                        <span>Compartir</span>
+                      </>
+                    )}
+                  </button>
+                  <PWAInstallButton compact />
+                </>
+              )}
+            </div>
+          </div>
+
+          {errorMsg && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-2 border-t border-[#F43F5E]/35 bg-[#4C0519]/60 px-4 py-2 text-xs text-[#FECDD3]"
+            >
+              <span>{errorMsg}</span>
+              <button
+                type="button"
+                onClick={onDismissError}
+                className="cursor-pointer font-medium underline"
+              >
+                Cerrar
+              </button>
+            </div>
+          )}
+
+          {/* Clean voice + quick-type controls anchored at bottom of phone screen */}
+          <div className="flex flex-col gap-2.5 border-t border-[#1E2E47] bg-[#0B1424] px-4 pt-3 pb-4">
+            <form onSubmit={handleSubmit} className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onRecordPushToTalk}
+                disabled={liveActive || voiceState === "thinking"}
+                aria-label={
+                  voiceState === "recording" ? "Detener grabación" : "Dictar pregunta por voz"
+                }
+                className={`flex min-h-[42px] min-w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-colors disabled:opacity-50 ${
+                  voiceState === "recording"
+                    ? "border-[#E11D48] bg-[#E11D48] text-white"
+                    : "border-[#243652] bg-[#101C30] text-[#E2E8F0]"
+                }`}
+              >
+                {voiceState === "recording" ? (
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                ) : (
+                  <Mic className="h-4 w-4" />
+                )}
+              </button>
+              <input
+                type="text"
+                value={inputValue}
+                onChange={(e) => setInputValue(e.target.value)}
+                placeholder={
+                  voiceState === "recording"
+                    ? "Escuchando..."
+                    : `Escribile a ${currentPresenter.name}...`
+                }
+                disabled={voiceState === "recording"}
+                className="min-h-[42px] flex-1 rounded-lg border border-[#243652] bg-[#060B14] px-3 text-sm text-white placeholder:text-[#6B7C96] focus:border-[#06B6D4] focus:outline-none disabled:opacity-60"
+              />
+              <button
+                type="submit"
+                disabled={
+                  !inputValue.trim() || voiceState === "thinking" || voiceState === "recording"
+                }
+                aria-label="Enviar pregunta"
+                className="flex min-h-[42px] min-w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-lg bg-[#E2E8F0] text-[#060B14] disabled:opacity-40"
+              >
+                <Send className="h-4 w-4" />
+              </button>
+            </form>
+
+            <p className="text-center text-[11px] text-[#94A3B8]">
+              Tocá a Vega o a Atlas arriba para elegir con quién hablar
+            </p>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onToggleLive}
+                disabled={voiceState === "connecting"}
+                className={`flex min-h-[46px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold whitespace-nowrap transition-colors disabled:opacity-70 ${
+                  liveActive
+                    ? "bg-[#E11D48] text-white hover:bg-[#BE123C]"
+                    : "bg-[#0891B2] text-white hover:bg-[#0E7490]"
+                }`}
+              >
+                {voiceState === "connecting" ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Conectando...</span>
+                  </>
+                ) : liveActive ? (
+                  <>
+                    <MicOff className="h-4 w-4" />
+                    <span>Detener voz</span>
+                  </>
+                ) : (
+                  <>
+                    <Mic className="h-4 w-4" />
+                    <span>Hablar en vivo</span>
+                  </>
+                )}
+              </button>
+
+              {isSpeaking && !liveActive ? (
+                <button
+                  type="button"
+                  onClick={onStopSpeech}
+                  aria-label="Detener audio"
+                  className="flex min-h-[46px] cursor-pointer items-center gap-1.5 rounded-lg border border-[#243652] bg-[#101C30] px-4 text-xs font-medium text-[#E2E8F0]"
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                  <span>Parar</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onPlayWelcome}
+                  disabled={isBusy || liveActive}
+                  className="flex min-h-[46px] cursor-pointer items-center gap-1.5 rounded-lg border border-[#243652] bg-[#101C30] px-4 text-xs font-medium text-[#E2E8F0] disabled:opacity-50"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  <span>Escuchar</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={onToggleMute}
+                aria-label={muted ? "Activar sonido" : "Silenciar sonido"}
+                className="flex min-h-[46px] min-w-[46px] cursor-pointer items-center justify-center rounded-lg border border-[#243652] bg-[#101C30] text-[#94A3B8]"
+              >
+                {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+              </button>
+            </div>
+
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section
+      id="presentador"
+      className="mx-auto max-w-[1280px] px-5 pt-8 pb-12 sm:px-8 lg:pt-12 lg:pb-16"
+    >
+      <div className="grid grid-cols-1 items-stretch gap-8 lg:grid-cols-12 lg:gap-10">
+        {/* Left Dominant Focal Anchor: Animated Virtual Presenter Stage */}
+        <div className="flex flex-col justify-between gap-4 lg:col-span-5">
+          <div className="relative flex flex-1 flex-col overflow-hidden rounded-2xl border border-[#1E2E47] bg-[#0B1424]">
+            <div className="relative flex w-full flex-1 flex-col overflow-hidden bg-[#0A1322]">
+              <div className="flex-1 overflow-hidden">
+                <DualPresenterStage
+                  persona={persona}
+                  onSelectPersona={onSelectPersona}
+                  voiceState={voiceState}
+                  ampLevel={ampLevel}
+                  mouthOpen={mouthOpen}
+                  bars={bars}
+                />
+              </div>
+
+              {/* Active Presenter Status + Live Audio-Reactive Bars */}
+              <div className="flex items-center justify-between gap-4 border-t border-[#1E2E47] bg-[#081222] px-4 py-2.5 text-white">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 text-xs text-[#CBD5E1]">
+                    <span className="font-semibold text-[#38BDF8]">{currentPresenter.name}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="truncate">{STATE_LABELS[voiceState]}</span>
+                  </div>
+                </div>
+
+                <div
+                  aria-label="Nivel de voz en tiempo real"
+                  className="flex h-6 shrink-0 items-center gap-[3px]"
+                >
+                  {bars.map((val, i) => (
+                    <span
+                      key={i}
+                      className="w-[3px] rounded-full bg-[#38BDF8] transition-transform duration-75 will-change-transform"
+                      style={{
+                        height: "22px",
+                        opacity: voiceState === "idle" ? 0.3 : 0.95,
+                        transform: `scaleY(${voiceState === "idle" ? 0.16 : val})`,
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Primary Voice Controls */}
+            <div className="flex flex-col gap-2.5 border-t border-[#1E2E47] bg-[#0B1424] p-4">
+              <p className="text-center text-xs text-[#94A3B8]">
+                Tocá a <span className="font-medium text-[#E2E8F0]">Vega</span> o a{" "}
+                <span className="font-medium text-[#E2E8F0]">Atlas</span> para elegir con quién
+                hablar
+              </p>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onToggleLive}
+                  disabled={voiceState === "connecting"}
+                  className={`flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold whitespace-nowrap transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#06B6D4] disabled:cursor-wait disabled:opacity-70 ${
+                    liveActive
+                      ? "bg-[#E11D48] text-white hover:bg-[#BE123C]"
+                      : "bg-[#0891B2] text-white hover:bg-[#0E7490]"
+                  }`}
+                >
+                  {voiceState === "connecting" ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>Conectando...</span>
+                    </>
+                  ) : liveActive ? (
+                    <>
+                      <MicOff className="h-4 w-4" />
+                      <span>Detener voz en vivo</span>
+                    </>
+                  ) : (
+                    <>
+                      <Mic className="h-4 w-4" />
+                      <span>Hablar en vivo</span>
+                    </>
+                  )}
+                </button>
+
+                {isSpeaking && !liveActive ? (
+                  <button
+                    type="button"
+                    onClick={onStopSpeech}
+                    aria-label="Detener audio"
+                    className="flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg border border-[#243652] bg-[#101C30] px-3.5 py-2.5 text-xs font-medium whitespace-nowrap text-[#E2E8F0] transition-colors hover:bg-[#192942]"
+                  >
+                    <Square className="h-3.5 w-3.5 fill-current" />
+                    <span>Parar</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onPlayWelcome}
+                    disabled={isBusy || liveActive}
+                    className="flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg border border-[#243652] bg-[#101C30] px-3.5 py-2.5 text-xs font-medium whitespace-nowrap text-[#E2E8F0] transition-colors hover:bg-[#192942] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    <span>Presentación</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={onToggleMute}
+                  aria-label={muted ? "Activar sonido" : "Silenciar sonido"}
+                  title={muted ? "Activar sonido" : "Silenciar sonido"}
+                  className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-lg border border-[#243652] bg-[#101C30] text-[#94A3B8] transition-colors hover:bg-[#192942] hover:text-white"
+                >
+                  {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Right Column: Action Buttons, Live Transcript, Quick Prompts & Question Input */}
+        <div className="flex flex-col justify-between lg:col-span-7">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <a
+              href={VORTEX_APP_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#1E3A5F] bg-[#0B172A] px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap text-[#67E8F9] transition-colors hover:border-[#06B6D4] hover:bg-[#11243E] hover:text-white"
+            >
+              <span>Entrar a Vortex ID</span>
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+            <button
+              type="button"
+              onClick={handleShareApp}
+              className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border border-[#243652] bg-[#0B172A] px-3.5 py-1.5 text-xs font-medium whitespace-nowrap text-[#E2E8F0] transition-colors hover:border-[#38BDF8] hover:text-white"
+            >
+              {shareCopied ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-[#38BDF8]" />
+                  <span>Copiado</span>
+                </>
+              ) : (
+                <>
+                  <Share2 className="h-3.5 w-3.5" />
+                  <span>Compartir</span>
+                </>
+              )}
+            </button>
+            <PWAInstallButton />
+          </div>
+
+          {errorMsg && (
+            <div
+              role="alert"
+              className="mt-4 flex items-start justify-between gap-3 rounded-xl border border-[#F43F5E]/35 bg-[#4C0519]/40 px-4 py-3 text-sm text-[#FECDD3]"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{errorMsg}</span>
+              </div>
+              <button
+                type="button"
+                onClick={onDismissError}
+                className="cursor-pointer text-xs font-medium underline underline-offset-2 hover:text-white"
+              >
+                Cerrar
+              </button>
+            </div>
+          )}
+
+          {/* Live Conversation Transcript */}
+          <div className="mt-3 flex min-h-[260px] flex-1 flex-col overflow-hidden rounded-2xl border border-[#1E2E47] bg-[#0B1424]">
+            <div className="flex items-center justify-between border-b border-[#192840] px-5 py-3">
+              <span className="text-xs font-medium text-[#94A3B8]">
+                Conversación con {currentPresenter.name}
+              </span>
+              {messages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onClearHistory}
+                  className="flex cursor-pointer items-center gap-1.5 text-xs text-[#94A3B8] transition-colors hover:text-white"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>Reiniciar charla</span>
+                </button>
+              )}
+            </div>
+
+            <div className="transcript-scroll max-h-[360px] flex-1 space-y-4 overflow-y-auto px-5 py-4 lg:max-h-[420px]">
+              {messages.length === 0 && !liveInputDraft && !liveOutputDraft ? (
+                <div className="flex h-full min-h-[160px] flex-col justify-center gap-2 py-4">
+                  {contextualGreeting.occasion && (
+                    <p className="text-xs font-medium tracking-wide text-[#38BDF8]">
+                      {contextualGreeting.occasion.title} · {contextualGreeting.timeGreeting}
+                    </p>
+                  )}
+                  <p className="text-sm font-medium leading-relaxed text-[#F1F5F9]">
+                    {contextualGreeting.fullText}
+                  </p>
+                  <p className="text-xs text-[#94A3B8]">
+                    Pulsa «Hablar en vivo» para usar tu micrófono o selecciona una pregunta rápida
+                    para escuchar la respuesta al instante.
+                  </p>
+                </div>
+              ) : (
+                messages.map((msg) => {
+                  const isUser = msg.role === "user";
+                  const msgPresenter = msg.persona ? PRESENTERS[msg.persona] : currentPresenter;
+                  return (
+                    <div
+                      key={msg.id}
+                      className={`flex flex-col ${isUser ? "items-end" : "items-start"}`}
+                    >
+                      <div className="mb-1 flex items-center gap-1.5 text-[11px] text-[#7D8EA8]">
+                        <span>
+                          {isUser
+                            ? "Tú"
+                            : `${msgPresenter.name} · ${msgPresenter.roleLabel}`}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {msg.via === "voice"
+                            ? "Voz"
+                            : msg.via === "topic"
+                              ? "Tema"
+                              : "Texto"}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">{msg.timestamp}</span>
+                      </div>
+                      <p
+                        className={`max-w-[88%] rounded-xl px-4 py-2.5 text-sm leading-relaxed ${
+                          isUser
+                            ? "bg-[#0891B2] text-white"
+                            : "bg-[#132036] text-[#E2E8F0]"
+                        }`}
+                      >
+                        {msg.text}
+                      </p>
+                    </div>
+                  );
+                })
+              )}
+
+              {liveInputDraft && (
+                <div className="flex flex-col items-end">
+                  <span className="mb-1 text-[11px] text-[#7D8EA8]">Tú · En vivo</span>
+                  <p className="max-w-[88%] rounded-xl bg-[#0891B2]/85 px-4 py-2.5 text-sm leading-relaxed text-white">
+                    {liveInputDraft}
+                  </p>
+                </div>
+              )}
+
+              {liveOutputDraft && (
+                <div className="flex flex-col items-start">
+                  <span className="mb-1 text-[11px] text-[#7D8EA8]">
+                    {currentPresenter.name} · Hablando
+                  </span>
+                  <p className="max-w-[88%] rounded-xl bg-[#132036] px-4 py-2.5 text-sm leading-relaxed text-[#E2E8F0]">
+                    {liveOutputDraft}
+                  </p>
+                </div>
+              )}
+
+              {voiceState === "thinking" && (
+                <div className="flex items-center gap-2 text-xs text-[#94A3B8]">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#38BDF8]" />
+                  <span>{currentPresenter.name} está preparando su respuesta con voz...</span>
+                </div>
+              )}
+
+              <div ref={transcriptEndRef} />
+            </div>
+
+            {/* Interactive Quick Topics Strip */}
+            <div className="border-t border-[#192840] bg-[#08101E] px-5 py-3">
+              <div className="flex flex-wrap gap-2">
+                {QUICK_PROMPTS.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={() => onAskQuestion(item.question, "topic")}
+                    disabled={isBusy}
+                    className="cursor-pointer rounded-md border border-[#243652] bg-[#0E182B] px-3 py-1.5 text-xs font-medium whitespace-nowrap text-[#E2E8F0] transition-colors hover:border-[#06B6D4] hover:text-[#67E8F9] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Text & Push-to-Talk Input */}
+            <form
+              onSubmit={handleSubmit}
+              className="flex items-center gap-2 border-t border-[#192840] bg-[#0B1424] p-3"
+            >
+              <button
+                type="button"
+                onClick={onRecordPushToTalk}
+                disabled={liveActive || voiceState === "thinking"}
+                aria-label={
+                  voiceState === "recording"
+                    ? "Detener grabación de pregunta"
+                    : "Dictar pregunta por micrófono"
+                }
+                title={
+                  voiceState === "recording"
+                    ? "Detener grabación"
+                    : "Dictar pregunta por voz"
+                }
+                className={`flex min-h-[42px] min-w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#06B6D4] disabled:cursor-not-allowed disabled:opacity-50 ${
+                  voiceState === "recording"
+                    ? "border-[#E11D48] bg-[#E11D48] text-white"
+                    : "border-[#243652] bg-[#101C30] text-[#E2E8F0] hover:border-[#06B6D4]"
+                }`}
+              >
+                {voiceState === "recording" ? (
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                ) : (
+                  <Mic className="h-4 w-4" />
+                )}
+              </button>
+
+              <input
+                type="text"
+                value={inputValue}
+                onChange={(e) => setInputValue(e.target.value)}
+                placeholder={
+                  voiceState === "recording"
+                    ? "Escuchando... pulsa el botón para enviar"
+                    : `Pregúntale a ${currentPresenter.name} sobre Vortex ID...`
+                }
+                disabled={voiceState === "recording"}
+                className="min-h-[42px] flex-1 bg-transparent px-2 text-sm text-white placeholder:text-[#6B7C96] focus:outline-none disabled:opacity-60"
+              />
+
+              <button
+                type="submit"
+                disabled={!inputValue.trim() || voiceState === "thinking" || voiceState === "recording"}
+                className="flex min-h-[42px] shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[#E2E8F0] px-4 py-2 text-xs font-semibold whitespace-nowrap text-[#060B14] transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <span>Preguntar</span>
+                <Send className="h-3.5 w-3.5" />
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
